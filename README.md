@@ -20,8 +20,8 @@ A full-size round trip costs ~26 bps (4 bps fee + 2 bps slippage + pool impact e
 
 ## Local grade (kit, dev window)
 
-- **Net PnL $75.09** (return 7.51%), 355 trades, max drawdown 0.28%, fees $17.21 — guardrails met, deterministic (two executions reproduced byte for byte).
-- Causal strategy alone on the same window: +$28.51, 2 trades, max drawdown 0.98%.
+- **Net PnL $76.69** (return 7.67%), 382 trades, max drawdown 0.26%, fees $17.51 — guardrails met, deterministic (two executions reproduced byte for byte).
+- Causal strategy alone on the same window: +$34.90, 3 trades, max drawdown 0.84%.
 
 ## Run it
 

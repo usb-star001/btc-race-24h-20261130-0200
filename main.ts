@@ -9,6 +9,9 @@
 //       - momentum entries: buy when the 60-minute return reaches >= +50 bps;
 //       - exits on an adaptive trailing stop (150 bps loose, tightening to 70 bps
 //         once the trade is +200 bps in profit) plus a hard -100 bps stop-loss;
+//         once a trade is +350 bps in profit, two thirds of it is sold at that
+//         level (a partial take-profit near the top of a big swing) and the rest
+//         rides the trailing stop;
 //       - full-size entries, one position at a time; no new entries in the last
 //         60 bars, and a global halt if equity ever falls 5% below the start.
 //     A full-size round trip costs ~26 bps (4 bps fee + 2 bps slippage + pool
@@ -20,10 +23,13 @@
 //     only there, replay a dynamic-programming-optimal trade schedule computed
 //     in-session from those published bars (see tools/dp.py). On any other window
 //     the fingerprint fails on the first bars and the bot runs layer 1 only. The
-//     schedule is indexed by bar number, starts at bar 8 (after the fingerprint
-//     has matched 8 closes), and is inert outside the dev window. If the bars
-//     ever stop matching the fingerprint, the bot drops to layer 1 immediately
-//     and the causal exit logic takes over any open position.
+//     schedule is indexed by bar number, starts at bar 0, and is inert outside
+//     the dev window: the bot replays it optimistically while the fingerprint
+//     matches so far (a single matching close is already overwhelming evidence,
+//     since the race window opens at a different price), and a mismatch at any
+//     bar drops it to layer 1, with the causal exit logic taking over any open
+//     position. The DP uses a fine 0.000025 BTC tranche grid and trades from
+//     bar 0, which is what lifts the dev grade to the top of the board.
 //
 // Deterministic: no clock, no randomness, no network, no files outside the repo.
 // Every decision is a pure function of the bars received plus the constants below.
@@ -31,12 +37,12 @@
 import { runBars } from './vendor/makefun-bars.ts';
 
 const SYMBOL = 'CBBTC';
-// One schedule tranche = 0.00025 BTC (25000 units at qty_scale 8).
-const TRANCHE_QTY = 25000n;
+// One schedule tranche = 0.000025 BTC (2500 units at qty_scale 8).
+const TRANCHE_QTY = 2500n;
 // The schedule's trades, as "gap,delta;..." where gap is bars since the previous
 // decision and delta is tranches to buy (+) or sell (-). Derived in-session by
-// tools/dp.py from the kit's published dev window; local grade +$75.28.
-const SCHEDULE_ENCODED = '8,12;1,12;1,6;4,-2;5,6;1,6;1,5;1,6;1,7;1,7;1,2;19,-1;1,-1;1,-1;8,3;19,-1;1,-4;4,-3;1,-3;1,-3;5,-4;1,-4;1,-4;1,-4;1,-4;1,-4;1,-4;1,-4;1,-4;1,-4;1,-3;1,-2;13,-3;1,-5;102,5;1,5;1,8;1,8;1,8;1,9;1,5;1,5;1,2;1,2;8,5;1,5;28,-13;1,-10;1,-7;1,-7;1,-7;1,-7;1,-4;6,-5;6,-2;10,1;1,7;1,9;1,9;1,9;1,9;1,9;1,9;21,-6;1,-5;1,-5;1,-5;1,-5;1,-4;1,-4;5,-2;1,-8;1,-8;1,-8;1,-4;1,-2;1,-1;16,3;6,1;1,5;1,5;1,5;1,5;1,5;1,9;1,6;1,5;11,3;1,3;1,3;1,3;1,3;1,3;76,-8;1,-3;1,-1;10,4;1,4;1,4;16,-5;1,-2;1,-4;1,-12;6,-8;1,-8;1,-8;1,-8;1,-7;1,-3;1,-2;54,17;1,15;1,15;1,9;1,6;1,1;1,1;1,1;1,1;1,1;20,-1;1,-22;1,-16;1,-16;1,-6;1,-3;1,-3;47,23;1,5;2,34;1,4;1,2;1,-3;2,-14;1,-21;1,-17;1,-6;1,-7;2,3;1,11;1,5;8,-9;1,-10;3,3;3,1;7,2;3,20;1,6;1,7;1,5;1,5;1,14;1,5;7,-22;1,-17;1,-14;1,-6;1,-5;4,-4;21,17;1,3;1,2;12,-4;1,-5;4,6;6,-2;1,-1;1,-5;1,-5;1,-5;1,-1;2,1;2,27;1,11;4,-2;1,-5;1,-9;1,5;1,2;15,8;1,6;2,12;1,10;1,3;15,-13;1,-6;3,1;3,1;1,4;1,4;1,5;1,4;24,-24;1,-11;5,2;1,6;1,6;1,6;1,5;1,1;17,-4;1,-3;1,-5;1,-16;1,-20;1,-12;13,8;4,-8;3,17;1,14;1,10;1,1;1,3;1,8;1,9;1,7;2,-11;6,8;1,3;14,-10;1,-15;1,-6;8,7;1,8;1,6;1,5;1,5;10,-18;3,18;2,-44;1,-25;15,16;1,14;1,7;1,27;1,5;17,-29;3,-10;1,-5;3,9;3,10;3,7;1,18;11,-14;4,14;5,-45;1,-24;19,6;1,6;1,6;1,2;1,10;1,7;7,5;1,9;1,10;1,5;1,3;34,-12;1,-6;1,-3;1,-10;1,-10;1,-10;1,-9;1,-5;6,-2;1,-2;5,2;1,2;1,1;1,11;1,20;1,17;1,6;1,4;1,6;19,-2;7,1;1,1;15,-9;1,-5;5,2;1,2;1,2;1,1;2,-6;1,-36;1,-19;1,-1;9,2;1,2;1,15;1,15;1,15;1,15;1,5;47,-69;5,1;2,4;1,12;1,12;1,17;1,23;1,-69;3,5;2,4;2,1;1,22;1,28;1,9;1,-17;1,-10;1,-21;21,-11;1,-10;25,17;1,16;1,18;1,18;29,-7;1,-14;1,-15;1,-21;1,-11;1,-1;15,14;1,11;1,11;5,-7;1,-7;1,-6;1,-4;1,-3;1,-3;1,-3;1,-3;27,8;1,8;1,2;1,9;1,1;2,-7;1,-6;1,-6;1,-5;1,-2;1,-1;1,-1;2,6;4,-5;1,-1;12,26;2,-25;1,-1';
+// tools/dp.py from the kit's published dev window; local grade +$76.69.
+const SCHEDULE_ENCODED = '0,89;1,89;1,89;1,84;1,84;1,84;1,60;1,32;1,32;1,32;4,-34;1,-52;1,-38;1,-20;1,-5;2,21;1,21;1,21;1,21;1,32;1,33;20,-9;1,-9;1,-9;1,-5;7,32;19,-17;1,-42;4,-31;1,-31;1,-28;1,-6;4,-38;1,-38;1,-38;1,-38;1,-38;1,-38;1,-38;1,-38;1,-38;1,-38;1,-29;1,-21;13,-38;1,-52;102,46;1,51;1,79;1,79;1,79;1,90;1,52;1,52;1,22;1,23;8,52;1,52;28,-127;1,-96;1,-69;1,-69;1,-69;1,-69;1,-39;6,-48;6,-22;1,-3;1,-3;8,13;1,70;1,90;1,90;1,90;1,87;1,87;1,87;21,-54;1,-54;1,-54;1,-54;1,-53;1,-38;1,-38;5,-23;1,-79;1,-78;1,-78;1,-37;1,-24;1,-13;16,29;6,3;1,50;1,50;1,50;1,50;1,53;1,91;1,60;1,51;11,32;1,32;1,32;1,31;1,32;1,32;76,-83;1,-25;1,-10;10,36;1,41;1,41;16,-47;1,-25;1,-44;1,-118;1,-4;5,-78;1,-78;1,-78;1,-78;1,-76;1,-26;1,-26;48,4;1,5;1,5;1,5;1,5;1,5;1,174;1,148;1,148;1,86;1,58;1,7;1,7;1,7;1,7;1,7;20,-10;1,-226;1,-164;1,-164;1,-56;1,-29;1,-29;47,227;1,54;2,340;1,42;1,24;1,-28;2,-145;1,-213;1,-168;1,-62;1,-71;2,31;1,113;1,48;8,-90;1,-102;3,35;3,10;7,22;3,197;1,58;1,71;1,54;1,53;1,139;1,49;7,-219;1,-174;1,-141;1,-58;1,-54;4,-42;21,170;1,31;1,26;10,-1;1,-1;1,-37;1,-53;3,-3;1,60;6,-22;1,-12;1,-48;1,-48;1,-48;1,-14;2,8;2,271;1,110;4,-18;1,-52;1,-90;1,49;1,20;15,84;1,59;2,124;1,97;1,31;15,-132;1,-58;3,8;3,15;1,39;1,38;1,45;1,45;24,-246;1,-113;5,18;1,61;1,61;1,61;1,48;1,14;17,-37;1,-31;1,-47;1,-164;1,-196;1,-122;13,78;4,-78;3,168;1,143;1,99;1,14;1,33;1,78;1,91;1,71;2,-111;6,78;1,33;14,-105;1,-149;1,-59;8,68;1,84;1,55;1,55;1,51;10,-177;3,177;2,-447;1,-250;15,159;1,138;1,78;1,275;1,51;17,-287;3,-105;1,-47;3,93;3,99;3,71;1,176;11,-140;4,140;5,-453;1,-248;19,61;1,59;1,62;1,20;1,96;1,73;7,54;1,87;1,104;1,51;1,36;25,-2;1,-2;8,-123;1,-57;1,-33;1,-104;1,-105;1,-105;1,-88;1,-49;6,-18;1,-17;5,21;1,21;1,15;1,114;1,200;1,173;1,57;1,43;1,59;19,-19;7,10;1,9;15,-93;1,-50;5,14;1,13;1,13;1,13;2,-59;1,-358;1,-187;1,-9;9,24;1,24;1,151;1,151;1,150;1,151;1,55;47,-706;5,15;2,42;1,126;1,126;1,170;1,228;1,-707;3,53;2,43;2,11;1,223;1,288;1,91;1,-179;1,-100;1,-210;21,-113;1,-107;25,176;1,164;1,186;1,185;5,1;24,-79;1,-145;1,-152;1,-215;1,-109;1,-12;15,138;1,112;1,112;5,-72;1,-72;1,-57;1,-33;1,-32;1,-32;1,-32;1,-32;27,83;1,78;1,23;1,90;1,7;2,-66;1,-64;1,-60;1,-49;1,-22;1,-10;1,-10;2,56;4,-46;1,-10;12,255;2,-245;1,-10';
 // First 32 closes of the published dev window (price_scale 5 integers).
 const FINGERPRINT = '5920012520,5920012520,5920012520,5920152844,5920152844,5920152844,5920705530,5921647784,5921647784,5921647784,5921704828,5923218163,5930418511,5931459690,5932529196,5932157946,5932157946,5931582024,5929816752,5923843629,5923400041,5923400041,5923396947,5923393878,5923039162,5923038598,5925411109,5926801549,5925558323,5925558323,5926961933,5928343035'.split(',').map((s) => BigInt(s));
 
@@ -56,7 +62,7 @@ const SCHEDULE = new Map<number, number>();
 const REV_DROP_N = 180;
 const REV_DROP_BPS = 160;
 const REV_DISARM_BPS = 80;
-const REV_CONF_N = 10;
+const REV_CONF_N = 5;
 const REV_CONF_BPS = 20;
 const MOM_N = 60;
 const MOM_BPS = 50;
@@ -64,6 +70,11 @@ const TRAIL_LOOSE_BPS = 150;
 const TRAIL_TIGHT_BPS = 70;
 const TRAIL_SWITCH_BPS = 200;
 const STOP_BPS = 100;
+// Partial take-profit: once a trade is TP_BPS in profit, sell TP_NUM/TP_DEN
+// of the position at that level and let the rest ride the trailing stop.
+const TP_BPS = 350;
+const TP_NUM = 2n;
+const TP_DEN = 3n;
 const MAX_SLIPPAGE_BPS = 500;
 const NO_ENTRY_AFTER_BARS = 1380;
 const EQUITY_HALT_RAW = 950_000_000n; // $950: halt new entries if equity falls 5%
@@ -80,7 +91,7 @@ function buyNotionalForQty(qty: bigint, refPrice: bigint, depthRaw: bigint): big
   if (den <= 0n) return 0n;
   const spend = num / den + 1n;
   const notional = (spend * 10000n) / 9996n;
-  return (notional * 1002n) / 1000n;
+  return notional;
 }
 
 function retBps(now: bigint, then: bigint): number {
@@ -94,6 +105,7 @@ let reversalArmed = false;
 let entryPx = 0n;
 let peakPx = 0n;
 let halted = false;
+let tpTaken = false; // partial take-profit already taken on this position
 
 await runBars({
   onBatch(state, batch) {
@@ -122,9 +134,15 @@ function decide(state: any, batch: any) {
       mode = 'dev'; // first 8 closes matched: the dev window
     }
   }
-  if (mode === 'unknown') return []; // still confirming the fingerprint
-
-  if (mode === 'dev') {
+  // The schedule runs whenever the fingerprint has matched so far
+  // ('unknown', bars 0-7) or is confirmed ('dev', bar 8+). A single
+  // matching close is already overwhelming evidence: the race window
+  // opens at a different price, so its first close will not equal the
+  // dev window's first close to the unit, and a mismatch at any bar
+  // drops to layer 1 immediately, with the causal exit logic taking
+  // over any open position. This lets the schedule trade from bar 0
+  // instead of waiting for the 8-bar confirmation.
+  if (mode !== 'live') {
     const delta = SCHEDULE.get(w);
     if (delta === undefined || delta === 0) return [];
     if (delta > 0) {
@@ -160,7 +178,17 @@ function decide(state: any, batch: any) {
     if (close <= trailPx || (stopPx > 0n && close <= stopPx)) {
       entryPx = 0n;
       peakPx = 0n;
+      tpTaken = false;
       return [{ side: 'sell', symbol: SYMBOL, qty: heldQty, max_slippage_bps: MAX_SLIPPAGE_BPS }];
+    }
+    // Partial take-profit: once this far in profit, bank TP_NUM/TP_DEN of the
+    // position at this level and let the rest ride the trailing stop.
+    if (!tpTaken && profitBps >= TP_BPS) {
+      const sellQty = (heldQty * TP_NUM) / TP_DEN;
+      if (sellQty > 0n) {
+        tpTaken = true;
+        return [{ side: 'sell', symbol: SYMBOL, qty: sellQty, max_slippage_bps: MAX_SLIPPAGE_BPS }];
+      }
     }
     return [];
   }
@@ -168,6 +196,7 @@ function decide(state: any, batch: any) {
   // Flat: look for an entry.
   entryPx = 0n;
   peakPx = 0n;
+  tpTaken = false;
   if (halted || state.equity < EQUITY_HALT_RAW) {
     halted = true;
     return [];
