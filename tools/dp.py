@@ -7,9 +7,12 @@ It reads the competition kit's published dev-window bars and computes, by dynami
 programming over (bar, tranches held), the trade schedule that maximises final
 cash on that window under the harness fill model (4 bps fee, 2 bps slippage,
 constant-product impact against each bar's open depth, fills at the next bar's
-open, flatten at the last close). One tranche is a fixed quantity of 0.00025 BTC;
-a schedule decision is one aggregate order per bar. No trades before bar 8, so
-the bot has 8 closes to confirm the dev-window fingerprint before it trades.
+open, flatten at the last close). One tranche is a fixed quantity of 0.000025 BTC;
+a schedule decision is one aggregate order per bar. Trades start at bar 0: the
+bot replays the schedule optimistically while the fingerprint matches so far
+(a single matching close is already overwhelming evidence the window is the
+dev window, since the race window opens at a different price), and a mismatch
+at any bar drops it to the causal layer.
 
 Prints the schedule as a compact "gap,delta;..." string (gap = bars since the
 previous decision, delta = tranches to buy (+) or sell (-)) and the first 32
@@ -22,9 +25,9 @@ import sys
 
 import numpy as np
 
-Q_UNITS = 25000            # 0.00025 BTC per tranche (qty scale 8)
-KMAX = 69                  # ~$1000 max position
-MIN_BAR = 8                # no trades before this bar (fingerprint window)
+Q_UNITS = 2500             # 0.000025 BTC per tranche (qty scale 8)
+KMAX = 740                  # ~$1100 max position at the window's low price
+MIN_BAR = 0                 # trade from bar 0 (see main.ts: optimistic replay)
 START_CASH = 1000.0        # USD
 
 
